@@ -22,6 +22,10 @@ Before you add complexity for an unlikely race condition or security case, expla
 
 Read each application's README for local setup instructions and rules for running it.
 
+## R7 code review
+
+When the user invokes `code-review-95`, read `.agents/skills/code-review-95/SKILL.md` and follow it within the authorization for the review. See `docs/CODE_REVIEW_R7.md` for usage.
+
 ## Architecture
 
 Define API changes in `packages/contracts`. The backend validates shared schemas. Clients import shared types and validation rules. Never duplicate API types in applications.
