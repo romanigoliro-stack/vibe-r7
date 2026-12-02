@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { afterAll, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 
 import { createApp } from '../../app'
@@ -26,6 +26,7 @@ describe('auth API integration', () => {
 
   beforeEach(async () => {
     await prisma.taskOutbox.deleteMany()
+    await prisma.pushToken.deleteMany()
     await prisma.authSession.deleteMany()
     await prisma.user.deleteMany()
   })
@@ -77,6 +78,7 @@ describe('auth API integration', () => {
     expect(refreshBody.accessToken).toBeString()
     expect(refreshBody.refreshToken).toBeString()
     expect(refreshBody.refreshToken).not.toBe(registerBody.refreshToken)
+    expect(refreshBody.session).toBeUndefined()
     expect(refresh.headers.get('set-cookie')).toBeNull()
 
     // With the session count below, this proves the rotation kept the one logical session.
@@ -131,6 +133,111 @@ describe('auth API integration', () => {
       body: JSON.stringify({ refreshToken: staleRefreshBody.refreshToken }),
     })
     expect(revokedRefresh.status).toBe(401)
+  })
+
+  test('logout removes submitted Expo push tokens under refresh-token authority', async () => {
+    const register = await app.request('/api/auth/token/register', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        email: 'logout-push@example.com',
+        password: 'password123',
+      }),
+    })
+    const registerBody = await register.json()
+    await prisma.pushToken.createMany({
+      data: [
+        {
+          expoPushToken: 'ExponentPushToken[logout-token]',
+          userId: registerBody.user.id,
+        },
+        {
+          expoPushToken: 'ExponentPushToken[logout-old-token]',
+          userId: registerBody.user.id,
+        },
+      ],
+    })
+
+    const logout = await app.request('/api/auth/token/logout', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        expoPushToken: 'ExponentPushToken[logout-token]',
+        expoPushTokens: ['ExponentPushToken[logout-old-token]'],
+        refreshToken: registerBody.refreshToken,
+      }),
+    })
+    expect(logout.status).toBe(204)
+    expect(logout.headers.get('X-Auth-Session-Revoked')).toBe('true')
+    expect(
+      await prisma.pushToken.count({
+        where: {
+          expoPushToken: 'ExponentPushToken[logout-token]',
+        },
+      }),
+    ).toBe(0)
+    expect(
+      await prisma.pushToken.count({
+        where: {
+          expoPushToken: 'ExponentPushToken[logout-old-token]',
+        },
+      }),
+    ).toBe(0)
+  })
+
+  test('logout does not remove push tokens when refresh authority is stale', async () => {
+    const register = await app.request('/api/auth/token/register', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        email: 'stale-logout-push@example.com',
+        password: 'password123',
+      }),
+    })
+    const registerBody = await register.json()
+    await prisma.pushToken.create({
+      data: {
+        expoPushToken: 'ExponentPushToken[stale-logout-token]',
+        userId: registerBody.user.id,
+      },
+    })
+
+    const firstLogout = await app.request('/api/auth/token/logout', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        refreshToken: registerBody.refreshToken,
+      }),
+    })
+    expect(firstLogout.status).toBe(204)
+
+    const staleAuthorityLogout = await app.request('/api/auth/token/logout', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        expoPushToken: 'ExponentPushToken[stale-logout-token]',
+        refreshToken: registerBody.refreshToken,
+      }),
+    })
+    expect(staleAuthorityLogout.status).toBe(204)
+    expect(staleAuthorityLogout.headers.get('X-Auth-Session-Revoked')).toBe('false')
+    expect(
+      await prisma.pushToken.count({
+        where: {
+          expoPushToken: 'ExponentPushToken[stale-logout-token]',
+        },
+      }),
+    ).toBe(1)
   })
 
   test('resets a password with a single-use token and revokes existing sessions', async () => {
@@ -411,6 +518,24 @@ describe('auth API integration', () => {
     const refreshedAgain = await refreshAgain.json()
     expect(refreshAgain.status).toBe(200)
 
+    const pushToken = 'ExponentPushToken[reused-session-token]'
+    const pushRegistration = await app.request('/api/notifications/push-token', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${registered.accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        expoPushToken: pushToken,
+        generation: 1,
+        installationId: randomUUID(),
+        installationSecret: randomUUID(),
+      }),
+    })
+    expect(pushRegistration.status).toBe(200)
+    expect(await prisma.pushToken.findUnique({ where: { expoPushToken: pushToken } }))
+      .not.toBeNull()
+
     await prisma.authSession.updateMany({
       where: { user: { email: 'reuse@example.com' } },
       data: { refreshRotatedAt: new Date(Date.now() - 60_000) },
@@ -422,6 +547,8 @@ describe('auth API integration', () => {
       body: JSON.stringify({ refreshToken: registered.refreshToken }),
     })
     expect(replay.status).toBe(401)
+    expect(await prisma.pushToken.findUnique({ where: { expoPushToken: pushToken } }))
+      .toBeNull()
 
     const attackerCredential = await app.request('/api/auth/token/refresh', {
       method: 'POST',
@@ -494,6 +621,7 @@ describe('auth API integration', () => {
 
     expect(refresh.status).toBe(200)
     expect(refreshBody.accessToken).toBeString()
+    expect(refreshBody.session).toBeUndefined()
     expect(refreshBody.refreshToken).toBeUndefined()
   })
 

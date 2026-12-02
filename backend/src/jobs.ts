@@ -14,8 +14,8 @@ import type { BackendRuntime } from './runtime'
  *
  * **Keep every import in this file a type import.** Tooling outside the backend reads this list
  * without a database, and may run before `prisma:generate` has; a runtime import here would drag
- * the Prisma client and the env schema along. Reach for `runtime` inside a job body instead of
- * importing a service at the top.
+ * the Prisma client and the env schema along. A job that needs a module imports it inside its own
+ * body, which also keeps a module's SDKs out of the runs that do not use them.
  *
  * Jobs say what to do; they never say when or where. Three processes run this same registry:
  *   - `cron.ts`      - one-job executor for CLI or an external scheduler
@@ -26,6 +26,10 @@ import type { BackendRuntime } from './runtime'
  */
 export type BackgroundJob = (runtime: BackendRuntime, now: Date) => Promise<void>
 
+type GooglePlayReconcileResult = Awaited<
+  ReturnType<Awaited<ReturnType<typeof loadBillingModule>>['reconcileGooglePlayBatch']>
+>
+
 export const backgroundJobs = {
   noop: async () => {
     console.log('Job noop completed.')
@@ -34,13 +38,20 @@ export const backgroundJobs = {
     await prisma.$queryRaw`SELECT 1`
     console.log('Job db:ping completed.')
   },
+  'notifications:process': async (runtime) => {
+    const notifications = await loadNotificationsModule(runtime)
+    const outbox = await notifications.processOutbox()
+    const receipts = await notifications.checkReceipts()
+    console.log('Job notifications:process completed.', { outbox, receipts })
+  },
+  'billing:google-play:reconcile': async (runtime, now) => {
+    if (!runtime.env.BILLING_ENABLED) throw new Error('Billing is disabled')
+    const result = await reconcileGooglePlayPurchases(runtime, now)
+    console.log('Job billing:google-play:reconcile completed.', result)
+    assertGooglePlayReconcileSucceeded(result)
+  },
   'auth:sessions:cleanup': async (runtime, now) => {
-    const { cleanupAuthState } = await import('./modules/auth')
-    const { cleanupExpiredRateLimitWindows } = await import('./rate-limit')
-    const [auth, rateLimitWindowsDeleted] = await Promise.all([
-      cleanupAuthState(runtime, now),
-      cleanupExpiredRateLimitWindows(runtime.prisma, now),
-    ])
+    const { auth, rateLimitWindowsDeleted } = await cleanupRuntimeAuthState(runtime, now)
     console.log(
       `Job auth:sessions:cleanup removed ${auth.sessionsDeleted} stale sessions, ${auth.passwordResetTokensDeleted} expired password reset tokens and ${rateLimitWindowsDeleted} spent rate-limit windows.`,
     )
@@ -51,6 +62,24 @@ export const backgroundJobs = {
     console.log(
       `Job uploads:pending:cleanup removed ${result.removed} abandoned uploads, and left ${result.leftToRetry} to retry.`,
     )
+  },
+  'maintenance:process': async (runtime, now) => {
+    const { auth: { passwordResetTokensDeleted, sessionsDeleted }, rateLimitWindowsDeleted } =
+      await cleanupRuntimeAuthState(runtime, now)
+    const terminalNotificationOutboxesRedacted = await (
+      await loadNotificationsModule(runtime)
+    ).redactTerminalData()
+    const googlePlay = runtime.env.BILLING_ENABLED && runtime.env.GOOGLE_PLAY_PACKAGE_NAME
+      ? await reconcileGooglePlayPurchases(runtime, now)
+      : null
+    console.log('Job maintenance:process completed.', {
+      authSessionsDeleted: sessionsDeleted,
+      googlePlay,
+      passwordResetTokensDeleted,
+      rateLimitWindowsDeleted,
+      terminalNotificationOutboxesRedacted,
+    })
+    if (googlePlay) assertGooglePlayReconcileSucceeded(googlePlay)
   },
   'outbox:drain': async (runtime, now) => {
     const { drainOptionsFromEnv, drainTaskOutbox } = await import('./outbox')
@@ -65,6 +94,53 @@ export const backgroundJobs = {
     console.log('Job outbox:drain completed.', metrics)
   },
 } satisfies Record<string, BackgroundJob>
+
+async function loadNotificationsModule({ env, prisma }: BackendRuntime) {
+  const { createNotificationsModule } = await import('./modules/notifications')
+  return createNotificationsModule({ db: prisma, env })
+}
+
+async function loadBillingModule({ env, prisma }: BackendRuntime) {
+  const { createBillingModule } = await import('./modules/billing')
+  return createBillingModule({ db: prisma, env })
+}
+
+async function reconcileGooglePlayPurchases(runtime: BackendRuntime, now: Date) {
+  const billing = await loadBillingModule(runtime)
+  const result = await billing.reconcileGooglePlayBatch({
+    before: new Date(now.getTime() - 15 * 60 * 1000),
+    deadline: new Date(now.getTime() + 50 * 1000),
+    limit: 100,
+  })
+  return {
+    ...result,
+    backlogOldestAgeSeconds: result.backlogOldestDueAt
+      ? Math.max(
+          0,
+          Math.floor((now.getTime() - result.backlogOldestDueAt.getTime()) / 1_000),
+        )
+      : null,
+  }
+}
+
+function assertGooglePlayReconcileSucceeded(result: GooglePlayReconcileResult) {
+  if (result.failed > 0) {
+    throw new Error(
+      `Google Play reconcile failed for ${result.failed} of ${result.attempted} attempted purchases`,
+    )
+  }
+}
+
+async function cleanupRuntimeAuthState(runtime: BackendRuntime, now: Date) {
+  const { cleanupAuthState } = await import('./modules/auth')
+  const { cleanupPushRegistrations } = await import('./modules/notifications')
+  const { cleanupExpiredRateLimitWindows } = await import('./rate-limit')
+  await cleanupPushRegistrations({ db: runtime.prisma, env: runtime.env }, now)
+  const [auth, rateLimitWindowsDeleted] = await Promise.all([
+    cleanupAuthState(runtime, now), cleanupExpiredRateLimitWindows(runtime.prisma, now),
+  ])
+  return { auth, rateLimitWindowsDeleted }
+}
 
 export type BackgroundJobName = keyof typeof backgroundJobs
 

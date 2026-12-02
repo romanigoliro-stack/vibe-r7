@@ -7,6 +7,11 @@ const booleanStringSchema = z
   .default('false')
   .transform((value) => value === 'true')
 
+const optionalBooleanStringSchema = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+  z.enum(['true', 'false']).optional(),
+).transform((value) => value === 'true')
+
 const knownWeakJwtSecrets = new Set(['replace-with-at-least-32-random-characters'])
 
 const optionalStringSchema = z.preprocess((value) => {
@@ -20,6 +25,23 @@ const optionalUrlSchema = z.preprocess((value) => {
   const trimmed = value.trim()
   return trimmed === '' ? undefined : trimmed
 }, z.string().url().optional())
+
+const optionalPositiveIntegerSchema = z.preprocess((value) => {
+  if (typeof value !== 'string') return value
+  const trimmed = value.trim()
+  return trimmed === '' ? undefined : trimmed
+}, z.coerce.number().int().positive().optional())
+
+const commaSeparatedStringArraySchema = z
+  .string()
+  .optional()
+  .default('')
+  .transform((value) =>
+    value
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean),
+  )
 
 const optionalHttpHeaderNameSchema = z.preprocess((value) => {
   if (typeof value !== 'string') return value
@@ -59,6 +81,13 @@ const envFieldsSchema = z.object({
   AUTH_RATE_LIMIT_WINDOW_SECONDS: z.coerce.number().int().positive().default(60),
   ADMIN_USERS_READ_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(120),
   ADMIN_USERS_READ_RATE_LIMIT_WINDOW_SECONDS: z.coerce.number().int().positive().default(60),
+  BILLING_ENABLED: booleanStringSchema,
+  IAP_BODY_LIMIT_BYTES: z.coerce.number().int().positive().max(1024 * 1024).default(64 * 1024),
+  IAP_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(60),
+  IAP_RATE_LIMIT_WINDOW_SECONDS: z.coerce.number().int().positive().default(60),
+  WEBHOOK_BODY_LIMIT_BYTES: optionalPositiveIntegerSchema,
+  WEBHOOK_RATE_LIMIT_MAX: optionalPositiveIntegerSchema,
+  WEBHOOK_RATE_LIMIT_WINDOW_SECONDS: optionalPositiveIntegerSchema,
   // Memory counters apply to one API process. Database counters share a budget across processes.
   // Use the database store when more than one API process handles requests.
   RATE_LIMIT_STORE: z.enum(['memory', 'database']).default('memory'),
@@ -103,6 +132,38 @@ const envFieldsSchema = z.object({
   PRIVATE_STORAGE_UPLOAD_MAX_BYTES: z.coerce.number().int().positive().default(5 * 1024 * 1024),
   PRIVATE_STORAGE_UPLOAD_URL_TTL_SECONDS: z.coerce.number().int().positive().max(7 * 24 * 60 * 60).default(15 * 60),
   PRIVATE_STORAGE_DOWNLOAD_URL_TTL_SECONDS: z.coerce.number().int().positive().max(7 * 24 * 60 * 60).default(5 * 60),
+  APPLE_IAP_BUNDLE_ID: optionalStringSchema,
+  APPLE_IAP_APP_APPLE_ID: optionalPositiveIntegerSchema,
+  APPLE_IAP_ENVIRONMENT: z.enum(['Sandbox', 'Production']).default('Sandbox'),
+  APPLE_IAP_ISSUER_ID: optionalStringSchema,
+  APPLE_IAP_KEY_ID: optionalStringSchema,
+  APPLE_IAP_PRIVATE_KEY_BASE64: optionalStringSchema,
+  APPLE_IAP_ROOT_CERTS_DIR: optionalStringSchema,
+  APPLE_IAP_PRODUCT_IDS: commaSeparatedStringArraySchema,
+  GOOGLE_PLAY_PACKAGE_NAME: optionalStringSchema,
+  GOOGLE_PLAY_SERVICE_ACCOUNT_JSON_BASE64: optionalStringSchema,
+  GOOGLE_PLAY_PRODUCT_IDS: commaSeparatedStringArraySchema,
+  GOOGLE_PLAY_BASE_PLAN_IDS: commaSeparatedStringArraySchema,
+  APPLE_AUTH_BUNDLE_ID: optionalStringSchema,
+  APPLE_AUTH_JWKS_TIMEOUT_MS: z.coerce.number().int().positive().default(5_000),
+  GOOGLE_AUTH_CLIENT_IDS: z
+    .string()
+    .optional()
+    .default('')
+    .transform((value) =>
+      value
+        .split(',')
+        .map((clientId) => clientId.trim())
+        .filter(Boolean),
+    ),
+  EXPO_PUSH_ACCESS_TOKEN: optionalStringSchema,
+  ENABLE_TEST_PUSH: optionalBooleanStringSchema,
+  PUSH_TOKEN_MAX_PER_USER: optionalPositiveIntegerSchema,
+  PUSH_OUTBOX_PROCESS_LIMIT: optionalPositiveIntegerSchema,
+  PUSH_OUTBOX_PROCESS_MAX_LOOPS: optionalPositiveIntegerSchema,
+  PUSH_OUTBOX_PROCESS_MAX_RUNTIME_MS: optionalPositiveIntegerSchema,
+  PUSH_OUTBOX_PROCESSING_STALE_MS: optionalPositiveIntegerSchema,
+  PUSH_RECEIPT_CHECK_LIMIT: optionalPositiveIntegerSchema,
 })
 
 type EnvFields = z.infer<typeof envFieldsSchema>
@@ -115,6 +176,8 @@ const envSchema = envFieldsSchema
     validateWebappOrigin(env, ctx)
     validateSessionTtls(env, ctx)
     validatePrivateStorageEnv(env, ctx)
+    validateAppleIapEnv(env, ctx)
+    validateGooglePlayIapEnv(env, ctx)
     validateEmailEnv(env, ctx)
   })
   .transform(withTrustedProxy)
@@ -583,6 +646,80 @@ function validatePrivateStorageEnv(env: EnvFields, ctx: z.RefinementCtx) {
       path: ['PRIVATE_STORAGE_FORCE_PATH_STYLE'],
       message:
         'PRIVATE_STORAGE_FORCE_PATH_STYLE must be true for a local S3 endpoint, which cannot resolve bucket subdomains',
+    })
+  }
+}
+
+function validateAppleIapEnv(env: EnvFields, ctx: z.RefinementCtx) {
+  const configuredKeys = [
+    'APPLE_IAP_BUNDLE_ID',
+    'APPLE_IAP_ISSUER_ID',
+    'APPLE_IAP_KEY_ID',
+    'APPLE_IAP_PRIVATE_KEY_BASE64',
+  ] as const
+  const isConfigured = configuredKeys.some((key) => env[key] !== undefined)
+
+  if (!isConfigured) return
+
+  for (const key of configuredKeys) {
+    if (env[key] === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [key],
+        message: `${key} is required when App Store IAP verification is configured`,
+      })
+    }
+  }
+
+  if (env.APPLE_IAP_PRODUCT_IDS.length === 0) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['APPLE_IAP_PRODUCT_IDS'],
+      message: 'APPLE_IAP_PRODUCT_IDS must list every App Store subscription product ID when App Store IAP verification is configured',
+    })
+  }
+
+  if (env.APPLE_IAP_ENVIRONMENT === 'Production' && env.APPLE_IAP_APP_APPLE_ID === undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['APPLE_IAP_APP_APPLE_ID'],
+      message: 'APPLE_IAP_APP_APPLE_ID is required for production App Store verification',
+    })
+  }
+}
+
+function validateGooglePlayIapEnv(env: EnvFields, ctx: z.RefinementCtx) {
+  const configuredKeys = [
+    'GOOGLE_PLAY_PACKAGE_NAME',
+    'GOOGLE_PLAY_SERVICE_ACCOUNT_JSON_BASE64',
+  ] as const
+  const isConfigured = configuredKeys.some((key) => env[key] !== undefined)
+
+  if (!isConfigured) return
+
+  for (const key of configuredKeys) {
+    if (env[key] === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [key],
+        message: `${key} is required when Google Play IAP verification is configured`,
+      })
+    }
+  }
+
+  if (env.GOOGLE_PLAY_PRODUCT_IDS.length === 0) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['GOOGLE_PLAY_PRODUCT_IDS'],
+      message: 'GOOGLE_PLAY_PRODUCT_IDS must list every Google Play subscription product ID when Google Play IAP verification is configured',
+    })
+  }
+
+  if (env.GOOGLE_PLAY_BASE_PLAN_IDS.length === 0) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['GOOGLE_PLAY_BASE_PLAN_IDS'],
+      message: 'GOOGLE_PLAY_BASE_PLAN_IDS must list every accepted Google Play subscription base plan ID when Google Play IAP verification is configured',
     })
   }
 }

@@ -3,12 +3,14 @@ import type {
   PasswordResetConfirmRequest,
   PasswordResetRequest,
   RegisterPayload,
+  SocialAuthPayload,
+  SocialAuthProvider,
 } from '@web-app-demo/contracts'
 
 import { AuthFailure } from '../domain/errors'
 import { sessionExpiresAt, type SessionMetadata } from '../domain/session'
 import type { AuthUserRecord, AuthenticatedPrincipal } from '../domain/user'
-import { userDtoFromPrincipal } from '../domain/user'
+import { toUserDto, userDtoFromPrincipal } from '../domain/user'
 import type {
   AccessTokens,
   AuthRepository,
@@ -18,8 +20,8 @@ import type {
   PasswordResetTaskQueue,
   PasswordResetTokens,
   Passwords,
-  ProjectUser,
   RefreshTokens,
+  SocialIdentities,
 } from './ports'
 
 type AuthServiceDependencies = {
@@ -32,12 +34,12 @@ type AuthServiceDependencies = {
   passwordResetTokenTtlMinutes: number
   passwordResetTokens: PasswordResetTokens
   passwords: Passwords
-  projectUser: ProjectUser
   refreshTokenTtlDays: number
   refreshReuseGraceSeconds: number
   sessionAbsoluteTtlDays: number
   refreshTokens: RefreshTokens
   repository: AuthRepository
+  socialIdentities?: SocialIdentities
 }
 
 export class AuthService {
@@ -98,6 +100,47 @@ export class AuthService {
         )
       ),
     )
+  }
+
+  async socialAuth(
+    provider: SocialAuthProvider,
+    input: SocialAuthPayload,
+    metadata: SessionMetadata,
+  ) {
+    if (!this.dependencies.socialIdentities) {
+      throw new AuthFailure(
+        'provider_not_configured',
+        `${providerDisplayName(provider)} Sign-In is not configured`,
+      )
+    }
+
+    const identity = await this.dependencies.socialIdentities.verify(provider, input.idToken)
+    const existingBySubject = await this.dependencies.repository.findUserByProviderSubject(
+      provider,
+      identity.subject,
+    )
+    if (existingBySubject) {
+      return { ...(await this.issueSession(existingBySubject, metadata)), created: false }
+    }
+
+    const email = identity.email?.trim().toLowerCase()
+    if (!email) {
+      throw new AuthFailure(
+        'provider_email_required',
+        `${providerDisplayName(provider)} did not provide an email address`,
+      )
+    }
+    if (await this.dependencies.repository.findUserByEmail(email)) {
+      throw new AuthFailure('social_email_already_exists', 'An account with this email already exists')
+    }
+
+    const result = await this.dependencies.repository.createSocialUser({
+      displayName: input.displayName ?? identity.displayName,
+      email,
+      provider,
+      subject: identity.subject,
+    })
+    return { ...(await this.issueSession(result.user, metadata)), created: result.created }
   }
 
   async requestPasswordReset(input: PasswordResetRequest) {
@@ -320,7 +363,7 @@ export class AuthService {
     }
 
     return {
-      ...(await this.dependencies.projectUser(session.user)),
+      ...(await this.userDto(session.user)),
       sessionId: session.id,
     }
   }
@@ -329,18 +372,19 @@ export class AuthService {
     return { user: userDtoFromPrincipal(await this.authenticateAccessToken(accessToken)) }
   }
 
-  async logout(refreshToken: string | undefined) {
+  async logout(refreshToken: string | undefined, expoPushTokens: string[] = []) {
     if (!refreshToken) return false
 
-    const userId = await this.dependencies.repository.revokeSession({
-      refreshTokenHash: this.dependencies.refreshTokens.hash(refreshToken),
-      refreshTokenFamilyHash: this.dependencies.refreshTokens.familyHash(refreshToken),
-      now: this.dependencies.clock.now(),
-    })
-    if (!userId) return false
-
-    await this.dependencies.logoutCleanup({ userId })
-    return true
+    const userId = await this.dependencies.repository.revokeSession(
+      {
+        expoPushTokens,
+        refreshTokenHash: this.dependencies.refreshTokens.hash(refreshToken),
+        refreshTokenFamilyHash: this.dependencies.refreshTokens.familyHash(refreshToken),
+        now: this.dependencies.clock.now(),
+      },
+      this.dependencies.logoutCleanup,
+    )
+    return Boolean(userId)
   }
 
   private async issueSession(
@@ -367,7 +411,7 @@ export class AuthService {
 
   private async sessionResponse(user: AuthUserRecord, sessionId: string, refreshToken: string) {
     return {
-      user: await this.dependencies.projectUser(user),
+      user: await this.userDto(user),
       accessToken: await this.dependencies.accessTokens.sign({
         sub: user.id,
         email: user.email,
@@ -384,4 +428,12 @@ export class AuthService {
   private sessionAbsoluteNotBefore(now: Date) {
     return new Date(now.getTime() - this.dependencies.sessionAbsoluteTtlDays * 24 * 60 * 60 * 1000)
   }
+
+  private userDto(user: AuthUserRecord) {
+    return toUserDto(user)
+  }
+}
+
+function providerDisplayName(provider: SocialAuthProvider) {
+  return provider === 'apple' ? 'Apple' : 'Google'
 }

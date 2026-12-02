@@ -57,7 +57,7 @@ Email and file procedures are in [Email](../docs/EMAIL.md) and [Storage](../docs
 
 The implementation is in [src/modules/auth](src/modules/auth). Browser refresh tokens stay in HttpOnly cookies. Native refresh tokens use the token endpoints and secure device storage. Browser JavaScript must not store refresh tokens.
 
-Protected requests load the active session and current user. Keep role checks and revocation on the server. Password reset must not reveal whether an account exists. Reset confirmation consumes tokens and revokes sessions in one transaction.
+Protected requests load the active session and current user. Keep role checks and revocation on the server. Password reset must not reveal whether an account exists. Role changes, password changes, and session revocation also invalidate the related push registrations. Reset confirmation consumes tokens and revokes sessions in one transaction.
 
 Role changes must not remove the last administrator. Keep password changes, session creation, and role changes under the existing authentication locks.
 
@@ -72,3 +72,11 @@ The API, scheduler, cron, and worker share the runtime and Docker image. Only th
 `db:deploy` checks ownership, applies migrations, restricts runtime grants, and requires a login-capable administrator. The first release can create that administrator from `ADMIN_SEED_*`. Never use the development seed in production.
 
 For existing databases and release recovery, follow [Deployment](../docs/DEPLOYMENT.md).
+
+## Push and optional sign-in
+
+The notifications module owns installation registration and the durable push queue. API calls only enqueue messages. Scheduled `notifications:process` sends them and checks receipts. An optional continuous worker uses `start:worker:notifications`.
+
+Keep push locks in the order used by the implementation: user, token, then installation. Sending rechecks active session ownership while holding these locks. Account and role changes must preserve that synchronization. Token-only compatibility routes remain until supported older applications stop using them.
+
+Store subscriptions are configured with `BILLING_ENABLED` and remain disabled by default. Apple and Google sign-in remain unmounted. Enable or remove them through [Social sign-in](../docs/SOCIAL_AUTH.md) and [Subscriptions](../docs/IAP.md).

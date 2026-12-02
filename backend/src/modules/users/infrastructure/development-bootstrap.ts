@@ -1,4 +1,5 @@
 import {
+  acquirePushTokenUserLock,
   acquireUserAuthenticationAuthorityLock,
   type DbClient,
   userAuthorityTransitionTransactionOptions,
@@ -78,6 +79,7 @@ async function updateExistingDevelopmentUser(
     algorithm: 'argon2id',
   })
   return db.$transaction(async (tx) => {
+    await acquirePushTokenUserLock(tx, existing.id)
     await acquireUserAuthenticationAuthorityLock(tx, existing.id)
     const current = await tx.user.findUniqueOrThrow({
       where: { id: existing.id },
@@ -107,6 +109,7 @@ async function updateExistingDevelopmentUser(
       where: { userId: existing.id, usedAt: null },
       data: { usedAt: now },
     })
+    await tx.pushToken.deleteMany({ where: { userId: existing.id } })
     return updated
   }, userAuthorityTransitionTransactionOptions)
 }

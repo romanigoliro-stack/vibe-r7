@@ -1,7 +1,7 @@
 import type {
   PasswordResetRequestResponse,
   RegisterPayload,
-  UserDto,
+  SocialAuthProvider,
 } from '@web-app-demo/contracts'
 
 import type { SessionMetadata } from '../domain/session'
@@ -24,6 +24,16 @@ export type AuthRepository = {
       metadata: SessionMetadata
     }
   }): Promise<{ user: AuthUserRecord; session: { id: string } }>
+  findUserByProviderSubject(
+    provider: SocialAuthProvider,
+    subject: string,
+  ): Promise<AuthUserRecord | null>
+  createSocialUser(input: {
+    displayName?: string
+    email: string
+    provider: SocialAuthProvider
+    subject: string
+  }): Promise<{ created: boolean; user: AuthUserRecord }>
   createSession(input: {
     authorizeUser(user: AuthUserRecord): boolean | Promise<boolean>
     userId: string
@@ -61,11 +71,15 @@ export type AuthRepository = {
     now: Date
     createdAfter: Date
   }): Promise<{ id: string; user: AuthUserRecord } | null>
-  revokeSession(input: {
-    refreshTokenHash: string
-    refreshTokenFamilyHash: string
-    now: Date
-  }): Promise<string | null>
+  revokeSession(
+    input: {
+      expoPushTokens: string[]
+      refreshTokenHash: string
+      refreshTokenFamilyHash: string
+      now: Date
+    },
+    cleanup: LogoutCleanup,
+  ): Promise<string | null>
   createPasswordResetToken(input: {
     userId: string
     tokenHash: string
@@ -163,8 +177,25 @@ export type Clock = {
   now(): Date
 }
 
-export type ProjectUser = (user: AuthUserRecord) => UserDto | Promise<UserDto>
-export type LogoutCleanup = (input: { userId: string }) => void | Promise<void>
+export type SocialIdentity = {
+  subject: string
+  email?: string
+  displayName?: string
+}
+
+export type SocialIdentities = {
+  verify(provider: SocialAuthProvider, idToken: string): Promise<SocialIdentity>
+}
+
+export type LogoutCleanupStore = {
+  removePushTokens(userId: string, expoPushTokens: string[]): Promise<void>
+}
+
+export type LogoutCleanup = (input: {
+  expoPushTokens: string[]
+  store: LogoutCleanupStore
+  userId: string
+}) => void | Promise<void>
 
 export type AuthMaintenanceStore = {
   deleteSessions(expiredBefore: Date, createdBefore: Date): Promise<number>

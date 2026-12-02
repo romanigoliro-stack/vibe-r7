@@ -1,5 +1,5 @@
 // Must run before imports that construct schemas. Keep the auto-compile side effect backend-only:
-// browser runtimes should not invoke eval-like code generation.
+// browser and Expo runtimes should not invoke eval-like code generation.
 import 'zod/compile'
 
 import { OpenAPIHono } from '@hono/zod-openapi'
@@ -12,8 +12,10 @@ import { disabledEmailDelivery, type EmailDelivery } from './email'
 import type { AppEnv } from './env'
 import { errorResponse, handleError, validationErrorHook } from './http/errors'
 import { createReadinessProbe } from './http/readiness'
-import { createAuthSecurity, createFixedWindowRateLimit } from './http/security'
+import { createFixedWindowRateLimit, createIngressSecurity } from './http/security'
 import { createAuthModule, type AuthHttpEnv } from './modules/auth'
+import { createBillingModule, type AppStoreSubscriptionVerifier, type GooglePlaySubscriptionVerifier } from './modules/billing'
+import { createNotificationsModule } from './modules/notifications'
 import { createUploadsModule } from './modules/uploads'
 import { createUsersModule } from './modules/users'
 import { createRateLimitStores } from './rate-limit'
@@ -27,6 +29,8 @@ import {
 type CreateAppOptions = {
   emailDelivery?: EmailDelivery
   env: AppEnv
+  appStoreIapVerifier?: AppStoreSubscriptionVerifier
+  googlePlayIapVerifier?: GooglePlaySubscriptionVerifier
   prisma: DbClient
   /**
    * Storage is never absent: the filesystem driver always works. Injectable so tests can point
@@ -36,13 +40,25 @@ type CreateAppOptions = {
 }
 
 export function createApp({
+  appStoreIapVerifier,
   emailDelivery = disabledEmailDelivery,
   env,
+  googlePlayIapVerifier,
   prisma,
   privateStorage,
 }: CreateAppOptions) {
+  const billing = env.BILLING_ENABLED ? createBillingModule({
+    appStoreVerifier: appStoreIapVerifier, db: prisma, env,
+    googlePlayVerifier: googlePlayIapVerifier,
+  }) : null
   const storage = privateStorage ?? createPrivateStorage(env)
-  const auth = createAuthModule({ db: prisma, emailDelivery, env })
+  const notifications = createNotificationsModule({ db: prisma, env })
+  const auth = createAuthModule({
+    db: prisma,
+    emailDelivery,
+    env,
+    logoutCleanup: notifications.logoutCleanup,
+  })
   // One store per policy, in memory or in PostgreSQL as RATE_LIMIT_STORE says; the middleware
   // never learns which.
   const rateLimitStore = createRateLimitStores(env, prisma)
@@ -64,9 +80,7 @@ export function createApp({
     requireAuth: auth.requireAuth,
     storage: storage.storage,
   })
-  const app = new OpenAPIHono<AuthHttpEnv>({
-    defaultHook: validationErrorHook,
-  })
+  const app = new OpenAPIHono<AuthHttpEnv>({ defaultHook: validationErrorHook })
   app.openAPIRegistry.registerComponent('securitySchemes', 'BearerAuth', {
     type: 'http',
     scheme: 'bearer',
@@ -92,20 +106,50 @@ export function createApp({
       maxAge: 600,
     }),
   )
-  // Signing in has its own budget. Every other API route shares the account budget, so a new
-  // route is limited without an edit. Both budgets are the same size, keyed by client address.
-  const authSecurity = (policy: 'auth' | 'account') =>
-    createAuthSecurity({
-      bodyLimitBytes: env.AUTH_BODY_LIMIT_BYTES,
-      rateLimitMax: env.AUTH_RATE_LIMIT_MAX,
-      rateLimitWindowSeconds: env.AUTH_RATE_LIMIT_WINDOW_SECONDS,
-      store: rateLimitStore(policy),
-      trustedProxy: env.TRUSTED_PROXY,
-    })
-  for (const middleware of authSecurity('auth')) {
+  // Signing in, registering a device for push, and every other API route are three budgets of the
+  // same size, keyed by client address. RATE_LIMIT_STORE says where each one counts.
+  const publicWriteSecurity = {
+    bodyLimitBytes: env.AUTH_BODY_LIMIT_BYTES,
+    rateLimitMax: env.AUTH_RATE_LIMIT_MAX,
+    rateLimitWindowSeconds: env.AUTH_RATE_LIMIT_WINDOW_SECONDS,
+    trustedProxy: env.TRUSTED_PROXY,
+  }
+  for (const middleware of createIngressSecurity({
+    ...publicWriteSecurity,
+    store: rateLimitStore('auth'),
+  })) {
     app.use('/api/auth/*', middleware)
   }
-  app.use('/api/*', except('/api/auth/*', ...authSecurity('account')))
+  // A separate budget, so a phone that re-registers its push token on every launch never spends
+  // the account budget behind a shared carrier address, and the reverse.
+  for (const middleware of createIngressSecurity({
+    ...publicWriteSecurity,
+    store: rateLimitStore('notifications'),
+  })) {
+    app.use('/api/notifications/*', middleware)
+  }
+  const routesWithOwnBudget = ['/api/auth/*', '/api/notifications/*']
+  if (billing) {
+    for (const middleware of createIngressSecurity({
+      ...publicWriteSecurity, bodyLimitBytes: env.IAP_BODY_LIMIT_BYTES,
+      rateLimitMax: env.IAP_RATE_LIMIT_MAX, rateLimitWindowSeconds: env.IAP_RATE_LIMIT_WINDOW_SECONDS,
+      store: rateLimitStore('iap'),
+    })) app.use('/api/iap/*', middleware)
+    for (const middleware of createIngressSecurity({
+      ...publicWriteSecurity, bodyLimitBytes: env.WEBHOOK_BODY_LIMIT_BYTES ?? 256 * 1024,
+      rateLimitMax: env.WEBHOOK_RATE_LIMIT_MAX ?? 600,
+      rateLimitWindowSeconds: env.WEBHOOK_RATE_LIMIT_WINDOW_SECONDS ?? 60,
+      store: rateLimitStore('webhooks'),
+    })) app.use('/api/webhooks/*', middleware)
+    routesWithOwnBudget.push('/api/iap/*', '/api/webhooks/*')
+  }
+  app.use(
+    '/api/*',
+    except(
+      routesWithOwnBudget,
+      ...createIngressSecurity({ ...publicWriteSecurity, store: rateLimitStore('account') }),
+    ),
+  )
   app.get('/', (c) => {
     return c.json({
       name: 'web_app_demo backend',
@@ -141,7 +185,10 @@ export function createApp({
   app.route('/api/auth', auth.routes)
   app.route('/api/users', users.userRoutes)
   app.route('/api/admin', users.adminRoutes)
+  if (billing) app.route('/api/iap', billing.createRoutes(auth.authenticateAccessToken))
+  app.route('/api/notifications', notifications.createRoutes(auth.authenticateAccessToken))
   app.route('/api/uploads', uploads.routes)
+  if (billing) app.route('/api/webhooks', billing.webhookRoutes)
 
   // Only the filesystem driver needs the backend to serve the URLs it signs. With an S3 driver
   // the browser uploads straight to the bucket and there is nothing to mount here.
@@ -151,15 +198,10 @@ export function createApp({
 
   app.doc('/openapi.json', {
     openapi: '3.0.0',
-    info: {
-      title: 'web_app_demo API',
-      version: '1.0.0',
-    },
+    info: { title: 'web_app_demo API', version: '1.0.0' },
   })
-
   app.notFound((c) => c.json(errorResponse('NOT_FOUND', 'Route not found'), 404))
   app.onError(handleError)
-
   return app
 }
 

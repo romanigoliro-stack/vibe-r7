@@ -17,7 +17,7 @@ Before you add complexity for an unlikely race condition or security case, expla
 | `backend`                | Bun/Hono API and background processes; Prisma and PostgreSQL            |
 | `webapp`                 | React Router app for signed-in users; pages render in the browser (CSR) |
 | `website`                | Public React Router pages rendered at build time (SSG)                  |
-| `mobile` branch          | Expo app                                                                |
+| `mobile`                 | Expo application for iOS, Android, and web                              |
 | `tasks`                  | Product tasks; read its README before you create or complete a task     |
 
 Read each application's README for local setup instructions and rules for running it.
@@ -28,7 +28,7 @@ Define API changes in `packages/contracts`. The backend validates shared schemas
 
 Keep backend features in `backend/src/modules/<feature>`. HTTP handlers call application services. Add a domain layer only for business rules. Other modules import a feature only through its `index.ts`.
 
-Keep webapp features in `webapp/src/features/<feature>`. Features own API calls, queries, forms, and components. Routes build pages using the public exports of features. Shared platform code and UI primitives must not import features. `bun run architecture:check` enforces these boundaries.
+Keep webapp features in `webapp/src/features/<feature>`. Features own API calls, queries, forms, and components. Routes build pages using the public exports of features. Shared platform code and UI primitives must not import features. Mobile follows the same feature boundaries; `src/composition` connects providers to their APIs. `bun run architecture:check` enforces these boundaries.
 
 Put public pages in `website`. Use `webapp` for pages that require sign-in and for order and payment pages.
 

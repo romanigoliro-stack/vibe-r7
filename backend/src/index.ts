@@ -12,6 +12,8 @@ const app = createApp({
 
 const server = Bun.serve({
   port: runtime.env.PORT,
+  // Let bounded provider reconciliation finish before closing an idle response.
+  idleTimeout: 60,
   fetch: app.fetch,
 })
 

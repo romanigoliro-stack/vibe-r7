@@ -6,6 +6,7 @@ import type {
 import { ADMIN_USERS_MAX_PAGE } from '@web-app-demo/contracts'
 
 import {
+  acquirePushTokenUserLock,
   acquireUserAuthenticationAuthorityLock,
   acquireUserRoleMutationLock,
   type DbClient,
@@ -81,6 +82,7 @@ export function createPrismaUsersRepository(db: DbClient): UsersRepository {
 
     withRoleMutation(targetUserId, run) {
       return db.$transaction(async (tx) => {
+        await acquirePushTokenUserLock(tx, targetUserId)
         await acquireUserRoleMutationLock(tx)
         await acquireUserAuthenticationAuthorityLock(tx, targetUserId)
         return run({
@@ -93,6 +95,7 @@ export function createPrismaUsersRepository(db: DbClient): UsersRepository {
             await tx.authSession.updateMany({
               where: { userId, revokedAt: null }, data: { revokedAt: now },
             })
+            await tx.pushToken.deleteMany({ where: { userId } })
             await tx.passwordResetToken.updateMany({
               where: { userId, usedAt: null }, data: { usedAt: now },
             })

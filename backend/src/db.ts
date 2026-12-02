@@ -124,6 +124,33 @@ export function acquireUserAuthenticationAuthorityLock(
   )
 }
 
+export function acquirePushTokenUserLock(
+  prisma: Pick<DbClient, '$executeRaw'>,
+  userId: string,
+) {
+  return prisma.$executeRaw(
+    Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${`push-tokens:${userId}`}, 0))`,
+  )
+}
+
+export function acquirePushTokenValueLock(
+  prisma: Pick<DbClient, '$executeRaw'>,
+  expoPushToken: string,
+) {
+  return prisma.$executeRaw(
+    Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${`push-token:${expoPushToken}`}, 0))`,
+  )
+}
+
+export function acquirePushInstallationLock(
+  prisma: Pick<DbClient, '$executeRaw'>,
+  installationId: string,
+) {
+  return prisma.$executeRaw(
+    Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${`push-installation:${installationId}`}, 0))`,
+  )
+}
+
 /**
  * Serialises avatar changes for one user.
  *

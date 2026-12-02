@@ -27,6 +27,7 @@ describe('users and admin API integration', () => {
   const app = createApp({ env, prisma })
 
   beforeEach(async () => {
+    await prisma.pushToken.deleteMany()
     await prisma.authSession.deleteMany()
     await prisma.user.deleteMany()
   })
@@ -422,6 +423,17 @@ describe('users and admin API integration', () => {
       where: { email: accounts.user.email },
       select: { id: true },
     })
+    const storedSession = await prisma.authSession.findFirstOrThrow({
+      where: { userId: user.id, revokedAt: null },
+      select: { id: true },
+    })
+    await prisma.pushToken.create({
+      data: {
+        expoPushToken: 'ExponentPushToken[development-user-password-rotation]',
+        registrationSessionId: storedSession.id,
+        userId: user.id,
+      },
+    })
     const resetToken = 'd'.repeat(43)
     await createOutstandingPasswordResetToken(user.id, resetToken)
 
@@ -435,6 +447,7 @@ describe('users and admin API integration', () => {
       headers: authenticatedHeaders(session.accessToken),
     })).toHaveProperty('status', 401)
     await expectPasswordResetRejected(resetToken)
+    expect(await prisma.pushToken.count({ where: { userId: user.id } })).toBe(0)
 
     const oldPasswordLogin = await app.request('/api/auth/token/login', {
       method: 'POST',
@@ -450,8 +463,19 @@ describe('users and admin API integration', () => {
     expect(replacementPasswordLogin.status).toBe(200)
   })
 
-  test('revokes existing sessions when bootstrap changes privileges or credentials', async () => {
+  test('revokes existing sessions and push registrations when bootstrap changes privileges or credentials', async () => {
     const existing = await register('bootstrap-existing@example.com')
+    const initialSession = await prisma.authSession.findFirstOrThrow({
+      where: { userId: existing.user.id },
+      select: { id: true },
+    })
+    await prisma.pushToken.create({
+      data: {
+        expoPushToken: 'ExponentPushToken[bootstrap-promotion]',
+        registrationSessionId: initialSession.id,
+        userId: existing.user.id,
+      },
+    })
     const resetTokenBeforeBootstrap = 'b'.repeat(43)
     await createOutstandingPasswordResetToken(existing.user.id, resetTokenBeforeBootstrap)
 
@@ -468,8 +492,21 @@ describe('users and admin API integration', () => {
       where: { id: existing.user.id },
       select: { role: true },
     })).toEqual({ role: 'admin' })
+    expect(await prisma.pushToken.count({ where: { userId: existing.user.id } })).toBe(0)
 
     const relogin = await login(existing.user.email)
+    const reloginSession = await prisma.authSession.findFirstOrThrow({
+      where: { userId: existing.user.id, revokedAt: null },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true },
+    })
+    await prisma.pushToken.create({
+      data: {
+        expoPushToken: 'ExponentPushToken[bootstrap-password-reset]',
+        registrationSessionId: reloginSession.id,
+        userId: existing.user.id,
+      },
+    })
     const replacementPassword = 'replacement-admin-password'
 
     await bootstrapAdmin(prisma, {
@@ -480,6 +517,7 @@ describe('users and admin API integration', () => {
     expect(await app.request('/api/auth/me', {
       headers: authenticatedHeaders(relogin.accessToken),
     })).toHaveProperty('status', 401)
+    expect(await prisma.pushToken.count({ where: { userId: existing.user.id } })).toBe(0)
     const oldPasswordLogin = await app.request('/api/auth/token/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -499,6 +537,18 @@ describe('users and admin API integration', () => {
     })
     expect(replacementPasswordLogin.status).toBe(200)
     const replacementSession = await replacementPasswordLogin.json()
+    const replacementSessionId = await prisma.authSession.findFirstOrThrow({
+      where: { userId: existing.user.id, revokedAt: null },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true },
+    })
+    await prisma.pushToken.create({
+      data: {
+        expoPushToken: 'ExponentPushToken[bootstrap-idempotent-password]',
+        registrationSessionId: replacementSessionId.id,
+        userId: existing.user.id,
+      },
+    })
 
     await bootstrapAdmin(prisma, {
       email: existing.user.email,
@@ -507,6 +557,7 @@ describe('users and admin API integration', () => {
     expect(await app.request('/api/auth/me', {
       headers: authenticatedHeaders(replacementSession.accessToken),
     })).toHaveProperty('status', 200)
+    expect(await prisma.pushToken.count({ where: { userId: existing.user.id } })).toBe(1)
   })
 
   function createOutstandingPasswordResetToken(userId: string, token: string) {

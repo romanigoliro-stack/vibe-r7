@@ -28,8 +28,9 @@ function mobileReleaseErrors({ branch, status, head, originMobile, masterIsAnces
 }
 
 const mobileValidationCommands = [
+  ['run', '--cwd', 'mobile', 'doctor'],
   ['run', 'check'],
-  ['run', '--cwd', 'mobile', 'e2e:maestro:audit'],
+  ['run', 'build:mobile'],
 ]
 
 const ancestor = spawnSync('git', ['merge-base', '--is-ancestor', 'origin/master', 'HEAD'], {

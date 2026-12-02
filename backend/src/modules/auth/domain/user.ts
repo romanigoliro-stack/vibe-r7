@@ -13,7 +13,7 @@ export type AuthenticatedPrincipal = UserDto & {
   sessionId: string
 }
 
-export function toBaseUserDto(user: AuthUserRecord): UserDto {
+export function toUserDto(user: AuthUserRecord): UserDto {
   return {
     id: user.id,
     email: user.email,

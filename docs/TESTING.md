@@ -76,7 +76,7 @@ The runner starts a test database, backend, and the React Router development ser
 
 Webapp E2E and webapp screenshots share a Compose project. Run them separately or set different `COMPOSE_PROJECT_NAME` values. `E2E_KEEP_DOCKER=1` keeps the database; `E2E_SKIP_DOCKER=1` uses an existing test database.
 
-`bun run e2e:webapp:s3` runs the avatar journey against local S3. [UI](UI.md#visual-check) explains screenshots. Maestro instructions are on the mobile branch.
+`bun run e2e:webapp:s3` runs the avatar journey against local S3. [UI](UI.md#visual-check) explains screenshots. See [Mobile E2E](#mobile-e2e) for Maestro.
 
 ## Other checks
 
@@ -90,8 +90,8 @@ Webapp E2E and webapp screenshots share a Compose project. Run them separately o
 
 The `audit` script has these approved temporary exceptions:
 
-- `GHSA-g3hv-75wg-m249` for `minimatch`. ESLint, `typescript-eslint`, and Storybook use it.
-- `GHSA-3g3m-2fjr-6pw4` for `glob`. Storybook uses it.
+- `GHSA-g3hv-75wg-m249` for `minimatch`. ESLint, `typescript-eslint`, Storybook, and Expo use it.
+- `GHSA-3g3m-2fjr-6pw4` for `glob`. Storybook and Expo use it.
 
 The fixed versions are new major versions that these tools do not support yet. The packages run only in development tools and do not go into built applications. Remove each `--ignore` flag when the tools release compatible versions.
 
@@ -99,3 +99,23 @@ The root `overrides` pins `effect` to a patched 3.x version for `GHSA-7589-6fvf-
 
 Keep transitive overrides only while needed. Upgrade the three Prisma packages together and verify backend types, tests, and affected client behavior.
 
+## Mobile tests
+
+Test mobile client behavior with the Maestro journey below. Billing and push tests use the real backend and PostgreSQL. Billing tests cover both configuration modes. Add social sign-in integration tests when that feature is enabled.
+
+### Mobile E2E
+
+Maestro requires Java 17+, its CLI, and an installed Expo development build. Expo Go cannot run the flow. Use the pinned installer through `bun run --cwd mobile e2e:maestro:setup`.
+
+Prepare a test database, apply migrations, and run the backend against it. Start Metro with `EXPO_PUBLIC_E2E=1` and a reachable API address. Then run:
+
+```bash
+EXPO_PUBLIC_E2E=1 MAESTRO_DEV_SERVER_URL=http://<LAN_IP>:8081 \
+  E2E_API_HEALTH_URL=http://<LAN_IP>:3000/health bun run e2e:mobile
+```
+
+The runner does not install the application or start its services. Its options are in `mobile/.maestro/.env.example`. Never point it at the development database. For a renamed app, set `MAESTRO_APP_ID`.
+
+The auth flow verifies registration, session restoration after restart, and sign-out. Run it after changes to flows or launch behavior. `bun run mobile:template:check --published` checks branch publication, runs the repository checks, and exports iOS, Android, and web bundles. It does not run a device journey.
+
+Use stable `testID` selectors. Reveal secure password input before typing. Dismiss the keyboard through scrolling or static content, rather than `hideKeyboard`. Keep important controls fully visible before tapping.

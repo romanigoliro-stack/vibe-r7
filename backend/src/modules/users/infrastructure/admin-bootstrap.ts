@@ -1,4 +1,5 @@
 import {
+  acquirePushTokenUserLock,
   acquireUserAuthenticationAuthorityLock,
   type DbClient,
   userAuthorityTransitionTransactionOptions,
@@ -63,6 +64,7 @@ function updateExistingAdmin(
   requestedPasswordHash: string | undefined,
 ) {
   return db.$transaction(async (tx) => {
+    await acquirePushTokenUserLock(tx, userId)
     await acquireUserAuthenticationAuthorityLock(tx, userId)
     const existing = await tx.user.findUniqueOrThrow({
       where: { id: userId },
@@ -94,6 +96,9 @@ function updateExistingAdmin(
     await tx.passwordResetToken.updateMany({
       where: { userId: existing.id, usedAt: null },
       data: { usedAt: now },
+    })
+    await tx.pushToken.deleteMany({
+      where: { userId: existing.id },
     })
     return updated
   }, userAuthorityTransitionTransactionOptions)

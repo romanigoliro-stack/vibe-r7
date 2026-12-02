@@ -21,6 +21,8 @@ Publish the directories independently. Neither application needs a production Re
 
 Send `Cache-Control: no-cache` with the HTML files: `index.html`, the prerendered website pages, and `__spa-fallback.html`. Browsers then check for a new release on each visit. Send `Cache-Control: public, max-age=31536000, immutable` with the hashed files in `/assets/`.
 
+Native application builds and store setup are described in [Mobile](../mobile/README.md). [Subscriptions](IAP.md) and [push operations](BACKGROUND_JOBS.md#push-pipeline) define their backend credential requirements.
+
 ## Backend image and processes
 
 Build from the repository root:

@@ -8,16 +8,28 @@ datasource db {
 }
 
 model User {
-  id           String        @id @default(dbgenerated("uuidv7()")) @db.Uuid
-  email        String        @unique
-  passwordHash String?       @map("password_hash")
-  displayName  String?       @map("display_name")
-  role         UserRole      @default(user)
-  createdAt    DateTime      @default(now()) @map("created_at")
-  updatedAt    DateTime      @updatedAt @map("updated_at")
-  sessions            AuthSession[]
-  passwordResetTokens PasswordResetToken[]
-  avatars             UserAvatar[]
+  id            String        @id @default(dbgenerated("uuidv7()")) @db.Uuid
+  email         String        @unique
+  passwordHash  String?       @map("password_hash")
+  displayName   String?       @map("display_name")
+  role          UserRole      @default(user)
+  appleSubject  String?       @unique @map("apple_subject")
+  googleSubject String?       @unique @map("google_subject")
+  createdAt     DateTime      @default(now()) @map("created_at")
+  updatedAt     DateTime      @updatedAt @map("updated_at")
+  sessions      AuthSession[]
+
+  subscriptionEntitlement SubscriptionEntitlement?
+  appStoreTransactions    AppStoreTransaction[]
+  googlePlaySubscriptions GooglePlaySubscriptionPurchase[]
+
+  // Push delivery tables; remove together with prisma/schema/notifications.prisma.
+  pushInstallations      PushInstallation[]
+  pushTokens             PushToken[]
+  pushNotificationOutbox PushNotificationOutbox[]
+  pushDeliveries         PushDelivery[]
+  passwordResetTokens    PasswordResetToken[]
+  avatars                UserAvatar[]
 
   @@index([role], map: "users_role_idx")
   @@map("users")
@@ -68,7 +80,7 @@ model AuthSession {
 /// limited request when RATE_LIMIT_STORE=database (backend/src/rate-limit/database-store.ts).
 /// A row is only ever reached through its own key and referenced by nothing, so the natural key
 /// is the primary key: a surrogate UUID would add a second index to every auth request and point
-/// at nothing. `auth:sessions:cleanup` deletes rows past `expires_at`.
+/// at nothing. The auth cleanup inside `maintenance:process` deletes rows past `expires_at`.
 model RateLimitBucket {
   /// Which budget the row belongs to. Validated in code (backend/src/rate-limit/port.ts), not by
   /// a database enum, so adding a policy stays a code change.

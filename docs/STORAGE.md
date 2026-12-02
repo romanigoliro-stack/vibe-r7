@@ -46,3 +46,15 @@ Keep buckets private and scope runtime keys to the application bucket. Allow obj
 [browserUploadAllowedHeaders](../backend/src/storage/config.ts) defines upload headers. The local script applies them automatically. Configure the production bucket to allow the webapp origin and these signed upload headers.
 
 Public files require a separate bucket. Do not expose the private media bucket through a public CDN.
+
+## Mobile transfer
+
+Reuse `mobile/src/platform/uploads` for the shared ticket protocol. Keep measuring and sending together through `UploadFileAccess`. Native uses `expo-file-system`; web uses the same blob for size and fetch. Mixing file readers can produce a size that differs from the signed ticket.
+
+Native upload streams the file. Expo Web sends the blob without cookies. Include its origin in production bucket CORS.
+
+Use `avatarImageSource` to display private avatars. Native loads the signed URL; web adds a CORS-compatible header. Native cache keys follow avatar metadata, not the changing signed URL.
+
+Private images can remain in the native disk cache after sign-out. Clear that cache when the product requires local data removal. Do not retry image errors indefinitely.
+
+The mobile picker normalizes photos before requesting a ticket. Keep backend content verification because normalization does not establish trust. Device checks must cover the system picker, native file transfer, and the reachable storage address.

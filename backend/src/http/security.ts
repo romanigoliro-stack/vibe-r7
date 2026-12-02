@@ -9,7 +9,7 @@ import { createMemoryRateLimitStore } from '../rate-limit/memory-store'
 import type { RateLimitStoreFactory } from '../rate-limit/port'
 import { errorResponse } from './errors'
 
-type AuthSecurityOptions = {
+type IngressSecurityOptions = {
   bodyLimitBytes: number
   rateLimitMax: number
   rateLimitWindowSeconds: number
@@ -30,19 +30,19 @@ type FixedWindowRateLimitOptions<E extends Env> = {
   windowSeconds: number
 }
 
-export function createAuthSecurity(options: AuthSecurityOptions): MiddlewareHandler[] {
+export function createIngressSecurity(options: IngressSecurityOptions): MiddlewareHandler[] {
   return [
     bodyLimit({
       maxSize: options.bodyLimitBytes,
       onError: (c) => c.json(errorResponse('PAYLOAD_TOO_LARGE', 'Request body is too large'), 413),
     }),
-    createAuthRateLimit(options),
+    createIngressRateLimit(options),
   ]
 }
 
-function createAuthRateLimit(options: AuthSecurityOptions): MiddlewareHandler {
+function createIngressRateLimit(options: IngressSecurityOptions): MiddlewareHandler {
   const rateLimit = createFixedWindowRateLimit({
-    errorMessage: 'Too many authentication requests',
+    errorMessage: 'Too many requests',
     key: (c) => rateLimitKey(clientAddress(c, options.trustedProxy)),
     max: options.rateLimitMax,
     store: options.store,

@@ -5,13 +5,18 @@
     "lockTimeoutMs": 240000
   },
   {
+    "job": "notifications:process",
+    "expression": "* * * * *",
+    "lockTimeoutMs": 240000
+  },
+  {
     "job": "uploads:pending:cleanup",
     "expression": "15 * * * *",
     "lockTimeoutMs": 900000
   },
   {
-    "job": "auth:sessions:cleanup",
-    "expression": "0 3 * * *",
+    "job": "maintenance:process",
+    "expression": "*/15 * * * *",
     "lockTimeoutMs": 240000
   }
 ]

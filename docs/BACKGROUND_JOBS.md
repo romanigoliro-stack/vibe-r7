@@ -58,3 +58,13 @@ Read drain metrics in the job logs:
 | `recoveredStale` | Investigate a runner that stopped while holding tasks |
 
 Configure alerts for failed runs and outbox metrics in the chosen monitoring system. Process liveness alone does not show that queued work is completing.
+
+## Push pipeline
+
+Push uses `push_notification_outbox` because delivery requires tickets and receipt polling. The API queues; the sender calls Expo. `notifications:process` runs on the shared schedule. Use `start:worker:notifications` only when continuous processing is needed.
+
+The push worker is separate from `workerLoops`. It passes the shutdown signal through batches and stops within the shutdown budget. Keep notification effects safe to repeat.
+
+Only the sender needs `EXPO_PUSH_ACCESS_TOKEN` when Expo push security is enabled. Monitor `outbox.pendingCount` in notification job logs. A growing count means delivery is falling behind.
+
+`maintenance:process` cleans sessions and push data. With billing enabled, it also reconciles Google Play purchases. Schedules and limits remain in the job registry and configuration.
