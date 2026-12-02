@@ -76,6 +76,10 @@ Run focused checks during development. `bun run check` runs the full local check
 
 [Testing](docs/TESTING.md) explains database tests and E2E. [UI](docs/UI.md) explains theme generation and screenshots. [Deployment](docs/DEPLOYMENT.md) covers production setup and recovery.
 
+## R7 contribution: Code Review 9.5
+
+Roman Igol's review skill adds independent, evidence-based code review to the R7 training edition. See the [Russian usage guide](docs/CODE_REVIEW_R7.md) and the [skill](.agents/skills/code-review-95/SKILL.md).
+
 ## License
 
 Apache License 2.0. Include [LICENSE](LICENSE) and [NOTICE](NOTICE) with this template or any derived project you distribute. The source attribution is in [NOTICE](NOTICE).
